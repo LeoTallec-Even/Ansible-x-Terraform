@@ -92,3 +92,57 @@ Solution : script tunnel.sh (lit l'IP dans inventaire.ini, coupe l'ancien tunnel
 cd /opt/depot/wordpress && ./tunnel.sh
 À relancer après chaque « 1 - Infra » qui recrée la VM, et après un redémarrage.
 deploy.sh appelle maintenant ./tunnel.sh pour son étape 5.
+
+
+========== Mise en conformité Semaphore ==========
+
+- Mots de passe WordPress : site.yml les lit dans l'environnement (WP_DB_PASSWORD, WP_ADMIN_PASSWORD),
+  fournis par un groupe de variables Semaphore (secrets de type Environment). Plus de secrets/ pour Ansible.
+  no_log sur les tâches qui manipulent un mot de passe.
+- controle.sh : modèle wp-controle, curl sur chaque machine de inventaire.ini, code de sortie 1 si un site ne répond pas.
+- semaphore-infra.sh supprimé : tofu passe par les modèles OpenTofu wp-infra / wp-detruire, l'inventaire par wp-inventaire (inventaire.sh).
+- inventaire.ini n'est plus versionné (fichier généré).
+
+
+Clé SSH de l'inventaire refusée par Semaphore
+Started task #12 of template 'wp-configurer'
+Preparing: 12
+Failed to install inventory: parsing private key: ssh: no key found
+Failed to run task: parsing private key: ssh: no key
+
+Semaphore n'arrive pas à lire la clé privée de l'inventaire : la clé « ssh-vms » passée en type SSH
+a un champ « Private Key » vide ou qui ne contient pas une clé privée (clé publique collée à la place,
+lignes BEGIN/END manquantes, retour à la ligne final absent).
+
+Solution : Key Store -> ssh-vms -> type SSH, user root, et coller dans « Private Key » le contenu
+complet de la clé privée qui va avec TF_VAR_ssh_pubkey (~/.ssh/id_ed25519 de debian),
+de « -----BEGIN OPENSSH PRIVATE KEY----- » à « -----END OPENSSH PRIVATE KEY----- » inclus, avec un retour à la ligne final.
+Clé sans phrase de passe (sinon remplir le champ Passphrase).
+Vérifier ensuite que l'inventaire « web » utilise bien ssh-vms, puis relancer wp-configurer.
+
+Ce qui a réglé le problème : dans ssh-vms, utilisateur passé à root et lignes d'en-tête/de fin
+(« -----BEGIN OPENSSH PRIVATE KEY----- » / « -----END OPENSSH PRIVATE KEY----- ») ajoutées autour de la clé.
+wp-configurer passe ensuite.
+
+
+wp-configurer échoue sur « Vérifier que les mots de passe sont fournis »
+fatal: [wp-01]: FAILED! => {"assertion": "wp_admin_password | length > 0", "evaluated_to": false,
+"msg": "Définir WP_DB_PASSWORD et WP_ADMIN_PASSWORD (secrets Semaphore)"}
+
+C'est wp_admin_password qui est vide (WP_DB_PASSWORD passe).
+Le secret avait été créé dans le groupe opennebula sous le nom « WP_ADMIN_PASSWORD » suivi d'un espace :
+Semaphore exporte alors une variable « WP_ADMIN_PASSWORD␣ », et lookup('env', 'WP_ADMIN_PASSWORD') ne la trouve pas.
+
+Solution : Variable Groups -> opennebula -> Secrets : renommer le secret en WP_ADMIN_PASSWORD
+sans espace (au besoin le supprimer et le recréer avec la même valeur), puis relancer wp-configurer.
+Secret renommé en WP_ADMIN_PASSWORD (sans espace) : wp-configurer passe.
+
+
+Contrôles de la consigne
+- Cycle complet wp-detruire, wp-infra, wp-inventaire, wp-configurer, wp-controle depuis Semaphore : 5 × Success.
+- Site arrêté : wp-controle se termine en erreur (exit status 1).
+  curl: (7) Failed to connect to 192.168.122.105 port 80 ... -> ERREUR http://192.168.122.105/ -> 000000
+  Le code affiché était doublé (curl écrit déjà 000 en cas d'échec, et « || echo 000 » en ajoutait un) :
+  remplacé par « || true » dans controle.sh, le code affiché est maintenant 000.
+- wp-configurer relancé une seconde fois : changed=0 (playbook idempotent).
+- Dossier secrets/ supprimé et deploy.sh retiré : les identifiants ne sont plus que dans Semaphore.

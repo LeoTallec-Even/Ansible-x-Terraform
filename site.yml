@@ -13,17 +13,25 @@
     wp_dir: /var/www/wordpress
     wp_db_name: wordpress
     wp_db_user: wordpress
-    # Généré au premier lancement et conservé dans secrets/ (ignoré par git)
-    wp_db_password: "{{ lookup('ansible.builtin.password', 'secrets/wp_db_password length=24 chars=ascii_letters,digits') }}"
+    # Secrets fournis par Semaphore (groupe de variables, type Environment)
+    wp_db_password: "{{ lookup('ansible.builtin.env', 'WP_DB_PASSWORD') }}"
     # Site WordPress
     wp_url: "http://{{ ansible_host }}"
     wp_title: "Gloire au Grand Emmanuel Le Nohaïc"
     wp_tagline: "Le seul, l’unique, le légendaire"
     wp_admin_user: admin
     wp_admin_email: admin@example.com
-    wp_admin_password: "{{ lookup('ansible.builtin.password', 'secrets/wp_admin_password length=20 chars=ascii_letters,digits') }}"
+    wp_admin_password: "{{ lookup('ansible.builtin.env', 'WP_ADMIN_PASSWORD') }}"
     wp: "/usr/local/bin/wp --allow-root --path={{ wp_dir }}"
   tasks:
+    - name: Vérifier que les mots de passe sont fournis
+      ansible.builtin.assert:
+        that:
+          - wp_db_password | length > 0
+          - wp_admin_password | length > 0
+        fail_msg: "Définir WP_DB_PASSWORD et WP_ADMIN_PASSWORD (secrets Semaphore)"
+        quiet: true
+
     - name: Fixer le nom de la machine
       ansible.builtin.hostname:
         name: "{{ inventory_hostname }}"
@@ -67,6 +75,7 @@
         password: "{{ wp_db_password }}"
         priv: "{{ wp_db_name }}.*:ALL"
         login_unix_socket: /run/mysqld/mysqld.sock
+      no_log: true
 
     - name: Télécharger et extraire WordPress
       ansible.builtin.unarchive:
@@ -95,6 +104,7 @@
           $table_prefix = 'wp_';
           if (!defined('ABSPATH')) define('ABSPATH', __DIR__ . '/');
           require_once ABSPATH . 'wp-settings.php';
+      no_log: true
 
     - name: Accepter l'adresse utilisée par le visiteur
       ansible.builtin.lineinfile:

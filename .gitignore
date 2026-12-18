@@ -39,3 +39,7 @@ id_ed25519*
 # Configuration du provider OpenNebula (identifiants)
 .one_auth
 one_auth
+
+# --- Fichiers générés ---
+# Inventaire produit par inventaire.sh (modèle wp-inventaire)
+inventaire.ini
