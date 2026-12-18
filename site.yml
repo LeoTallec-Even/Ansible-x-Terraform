@@ -1,20 +1,192 @@
-- name: Configurer les serveurs web
+- name: Attendre que les VMs répondent en SSH
   hosts: web
+  gather_facts: false
+  tasks:
+    - name: Attendre la connexion SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+- name: Installer WordPress sur les serveurs web
+  hosts: web
+  become: true
   vars:
-    message: "Bienvenue"
+    wp_dir: /var/www/wordpress
+    wp_db_name: wordpress
+    wp_db_user: wordpress
+    # Généré au premier lancement et conservé dans secrets/ (ignoré par git)
+    wp_db_password: "{{ lookup('ansible.builtin.password', 'secrets/wp_db_password length=24 chars=ascii_letters,digits') }}"
+    # Site WordPress
+    wp_url: "http://{{ ansible_host }}"
+    wp_title: "Gloire au Grand Emmanuel Le Nohaïc"
+    wp_tagline: "Le seul, l’unique, le légendaire"
+    wp_admin_user: admin
+    wp_admin_email: admin@example.com
+    wp_admin_password: "{{ lookup('ansible.builtin.password', 'secrets/wp_admin_password length=20 chars=ascii_letters,digits') }}"
+    wp: "/usr/local/bin/wp --allow-root --path={{ wp_dir }}"
   tasks:
     - name: Fixer le nom de la machine
       ansible.builtin.hostname:
-       name: "{{ inventory_hostname }}"
-    - name: Ecrire la page d'accueil
+        name: "{{ inventory_hostname }}"
+        # Écrit /etc/hostname directement, sans passer par hostnamectl/D-Bus
+        use: debian
+
+    - name: Résoudre le nom de la machine localement
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '^127\.0\.1\.1\s'
+        line: "127.0.1.1 {{ inventory_hostname }}"
+
+    - name: Installer Nginx, PHP-FPM et MariaDB
+      ansible.builtin.apt:
+        name:
+          - nginx
+          - mariadb-server
+          - php-fpm
+          - php-cli
+          - php-mysql
+          - php-curl
+          - php-gd
+          - php-xml
+          - php-mbstring
+          - php-zip
+          - php-intl
+          - php-imagick
+          - python3-pymysql
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Créer la base de données
+      community.mysql.mysql_db:
+        name: "{{ wp_db_name }}"
+        login_unix_socket: /run/mysqld/mysqld.sock
+
+    - name: Créer l'utilisateur de la base
+      community.mysql.mysql_user:
+        name: "{{ wp_db_user }}"
+        password: "{{ wp_db_password }}"
+        priv: "{{ wp_db_name }}.*:ALL"
+        login_unix_socket: /run/mysqld/mysqld.sock
+
+    - name: Télécharger et extraire WordPress
+      ansible.builtin.unarchive:
+        src: https://wordpress.org/latest.tar.gz
+        dest: /var/www
+        remote_src: true
+        owner: www-data
+        group: www-data
+        creates: "{{ wp_dir }}/wp-settings.php"
+
+    - name: Écrire wp-config.php
       ansible.builtin.copy:
-       content: "{{ message}} sur {{ inventory_hostname }}\n"
-       dest: /var/www/html/index.html
+        dest: "{{ wp_dir }}/wp-config.php"
+        owner: www-data
+        group: www-data
+        mode: "0640"
+        force: false
+        content: |
+          <?php
+          define('DB_NAME', '{{ wp_db_name }}');
+          define('DB_USER', '{{ wp_db_user }}');
+          define('DB_PASSWORD', '{{ wp_db_password }}');
+          define('DB_HOST', 'localhost');
+          define('DB_CHARSET', 'utf8mb4');
+          {{ lookup('ansible.builtin.url', 'https://api.wordpress.org/secret-key/1.1/salt/', split_lines=false) }}
+          $table_prefix = 'wp_';
+          if (!defined('ABSPATH')) define('ABSPATH', __DIR__ . '/');
+          require_once ABSPATH . 'wp-settings.php';
+
+    - name: Accepter l'adresse utilisée par le visiteur
+      ansible.builtin.lineinfile:
+        path: "{{ wp_dir }}/wp-config.php"
+        insertafter: '^<\?php'
+        line: "define('WP_HOME', 'http://' . ($_SERVER['HTTP_HOST'] ?? 'localhost')); define('WP_SITEURL', WP_HOME);"
+
+    - name: Configurer le site Nginx
+      ansible.builtin.copy:
+        dest: /etc/nginx/sites-available/wordpress
+        content: |
+          server {
+              listen 80 default_server;
+              root {{ wp_dir }};
+              index index.php;
+              client_max_body_size 64m;
+
+              location / {
+                  try_files $uri $uri/ /index.php?$args;
+              }
+
+              location ~ \.php$ {
+                  include snippets/fastcgi-php.conf;
+                  fastcgi_pass unix:/run/php/php-fpm.sock;
+              }
+          }
+      notify: Recharger nginx
+
     - name: Ajouter un en-tete HTTP
       ansible.builtin.copy:
-       content: "add_header X-Machine {{ inventory_hostname }};\n"
-       dest: /etc/nginx/conf.d/entete.conf
+        content: "add_header X-Machine {{ inventory_hostname }};\n"
+        dest: /etc/nginx/conf.d/entete.conf
       notify: Recharger nginx
+
+    - name: Activer le site WordPress
+      ansible.builtin.file:
+        src: /etc/nginx/sites-available/wordpress
+        dest: /etc/nginx/sites-enabled/wordpress
+        state: link
+      notify: Recharger nginx
+
+    - name: Désactiver le site par défaut
+      ansible.builtin.file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: Recharger nginx
+
+    - name: Installer WP-CLI
+      ansible.builtin.get_url:
+        url: https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
+        dest: /usr/local/bin/wp
+        mode: "0755"
+
+    - name: Installer WordPress (base de données et compte admin)
+      ansible.builtin.shell: |
+        {{ wp }} core is-installed && exit 0
+        {{ wp }} core install --url='{{ wp_url }}' --title='{{ wp_title }}' \
+          --admin_user='{{ wp_admin_user }}' --admin_password='{{ wp_admin_password }}' \
+          --admin_email='{{ wp_admin_email }}' --skip-email
+        echo INSTALLE
+      register: wp_install
+      changed_when: "'INSTALLE' in wp_install.stdout"
+      no_log: true
+
+    - name: Déployer le thème à la gloire d'Emmanuel Le Nohaïc
+      ansible.builtin.copy:
+        src: theme-nohaic/
+        dest: "{{ wp_dir }}/wp-content/themes/nohaic/"
+        owner: www-data
+        group: www-data
+        mode: "0644"
+        directory_mode: "0755"
+
+    - name: Activer le thème
+      ansible.builtin.shell: |
+        {{ wp }} theme is-active nohaic && exit 0
+        {{ wp }} theme activate nohaic && echo ACTIVE
+      register: wp_theme
+      changed_when: "'ACTIVE' in wp_theme.stdout"
+
+    - name: Régler le français, le slogan et les permaliens
+      ansible.builtin.shell: |
+        set -e
+        {{ wp }} language core is-installed fr_FR || { {{ wp }} language core install fr_FR; chown -R www-data:www-data {{ wp_dir }}/wp-content/languages; }
+        [ "$({{ wp }} option get WPLANG)" = fr_FR ] || { {{ wp }} site switch-language fr_FR; echo MODIFIE; }
+        [ "$({{ wp }} option get blogdescription)" = "{{ wp_tagline }}" ] || { {{ wp }} option update blogdescription "{{ wp_tagline }}"; echo MODIFIE; }
+        [ "$({{ wp }} option get permalink_structure)" = "/%postname%/" ] || { {{ wp }} rewrite structure '/%postname%/'; echo MODIFIE; }
+      args:
+        executable: /bin/bash
+      register: wp_options
+      changed_when: "'MODIFIE' in wp_options.stdout"
+
   handlers:
     - name: Recharger nginx
       ansible.builtin.service:

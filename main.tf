@@ -44,6 +44,6 @@ resource "opennebula_virtual_machine" "web" {
   context = {
     NETWORK        = "YES"
     SET_HOSTNAME   = "$NAME"
-    SSH_PUBLIC_KEY = trimspace(file("/root/.ssh/id_ed25519.pub"))
+    SSH_PUBLIC_KEY = trimspace(var.ssh_pubkey)
   }
 }
