@@ -1,0 +1,41 @@
+# --- Terraform / OpenTofu ---
+# À versionner : *.tf et .terraform.lock.hcl (non ignorés ici)
+
+# Répertoire local des providers et modules
+.terraform/
+
+# État et ses sauvegardes (contient des données sensibles)
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+
+# Journaux de plantage
+crash.log
+crash.*.log
+
+# Plans enregistrés
+*.tfplan
+
+# --- Fichiers contenant des mots de passe / secrets ---
+# Valeurs de variables (souvent des mots de passe)
+*.tfvars
+*.tfvars.json
+# Fichiers d'environnement
+.env
+.env.*
+# Mots de passe Ansible Vault et fichiers de secrets
+.vault_pass
+.vault_pass.txt
+*vault_pass*
+*secret*
+*password*
+*passwd*
+*mdp*
+# Clés et certificats privés
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+# Configuration du provider OpenNebula (identifiants)
+.one_auth
+one_auth

@@ -1,0 +1,23 @@
+- name: install Wordpress
+  hosts: all
+  become: true
+  tasks:
+
+- name: Installer Nginx, PHP-FPM et MariaDB
+      ansible.builtin.apt:
+        name:
+          - nginx
+          - mariadb-server
+          - php-fpm
+          - php-mysql
+          - php-curl
+          - php-gd
+          - php-xml
+          - php-mbstring
+          - php-zip
+          - php-intl
+          - php-imagick
+          - python3-pymysql
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
